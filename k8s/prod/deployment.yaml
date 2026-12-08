@@ -21,6 +21,10 @@ spec:
       labels:
         app: eyc-weather
     spec:
+      # The app never calls the Kubernetes API, so don't mount a service-account
+      # token: each one is an RS256 signature from the cluster's signing key
+      # (ProperCourse pc-5jw.3).
+      automountServiceAccountToken: false
       containers:
         - name: eyc-weather
           image: llamagraphics/eyc-weather:latest
