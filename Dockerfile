@@ -3,7 +3,15 @@ FROM node:22-alpine
 WORKDIR /app
 
 COPY package.json package-lock.json ./
-RUN npm ci --omit=dev
+# The app runs with `node server.js` and never needs a package manager, so
+# delete npm, corepack and yarn once the dependencies are installed. Their
+# bundled packages (tar, cross-spawn, sigstore, pacote, ...) were most of the
+# image's scanner findings, and node:22-alpine still ships vulnerable ones.
+RUN npm ci --omit=dev \
+    && npm cache clean --force \
+    && rm -rf /usr/local/lib/node_modules /opt/yarn-* \
+        /usr/local/bin/npm /usr/local/bin/npx /usr/local/bin/corepack \
+        /usr/local/bin/yarn /usr/local/bin/yarnpkg /root/.npm
 
 COPY server.js ./
 COPY src/ ./src/
