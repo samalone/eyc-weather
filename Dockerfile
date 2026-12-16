@@ -1,4 +1,4 @@
-FROM node:22-alpine
+FROM node:26-alpine
 
 WORKDIR /app
 
@@ -6,7 +6,8 @@ COPY package.json package-lock.json ./
 # The app runs with `node server.js` and never needs a package manager, so
 # delete npm, corepack and yarn once the dependencies are installed. Their
 # bundled packages (tar, cross-spawn, sigstore, pacote, ...) were most of the
-# image's scanner findings, and node:22-alpine still ships vulnerable ones.
+# image's scanner findings, and the official node images often ship
+# vulnerable ones. (Node 25+ no longer bundles corepack; rm -f ignores it.)
 RUN npm ci --omit=dev \
     && npm cache clean --force \
     && rm -rf /usr/local/lib/node_modules /opt/yarn-* \
