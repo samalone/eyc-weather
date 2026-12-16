@@ -11,6 +11,12 @@
  * returns no observation (or a stale one), so callers should treat a `null`
  * return as "WU unavailable, fall back to NWS".
  *
+ * It can also fail *silently*: when the outdoor sensor loses contact with the
+ * console, the console keeps uploading on time with its live (indoor)
+ * barometer but repeats the last outdoor readings forever. From 2026-09-29
+ * KRICRANS68 reported exactly 60.3°F / 99% / 7 mph / 203° for months behind
+ * fresh timestamps. detectFrozen() catches that and also treats it as offline.
+ *
  * Configuration (environment):
  *   WUNDERGROUND_API_KEY    — required; without it WU is disabled (returns null)
  *   WUNDERGROUND_STATION_ID — optional; defaults to KRICRANS68
@@ -19,6 +25,8 @@
 const WU_BASE = 'https://api.weather.com/v2/pws/observations/current';
 /** Rapid (≈5 min) observations for the current day — used for the wind trail. */
 const WU_HISTORY_BASE = 'https://api.weather.com/v2/pws/observations/all/1day';
+/** Hourly summaries for the last 7 days — used to detect a frozen sensor. */
+const WU_HOURLY_BASE = 'https://api.weather.com/v2/pws/observations/hourly/7day';
 const DEFAULT_STATION_ID = 'KRICRANS68';
 
 /** Cache TTL — WU PWS stations report every few minutes; 5 min matches NWS. */
@@ -26,6 +34,18 @@ const CACHE_TTL_MS = 5 * 60 * 1000;
 
 /** An observation older than this is treated as "station offline". */
 const STALE_MS = 30 * 60 * 1000;
+
+/**
+ * A sensor is "frozen" when this many of the most recent hourly summaries
+ * carry identical outdoor readings (temperature, humidity, wind speed, gust
+ * and direction) and the current observation still matches them. A working
+ * sensor can repeat for an hour or three in very steady weather; six hours of
+ * the same temperature to 0.1°F with the same wind is not credible.
+ */
+const FROZEN_HOURS = 6;
+
+/** How often to re-check the hourly history for a frozen sensor. */
+const FROZEN_CHECK_TTL_MS = 30 * 60 * 1000;
 
 /** Tolerance for a PWS clock running ahead; beyond this, reject as bogus. */
 const CLOCK_SKEW_MS = 5 * 60 * 1000;
@@ -176,6 +196,14 @@ let rawWindCache = {
   fetchedAt: 0,
 };
 
+/** Hourly history used by the frozen-sensor check (its own, longer TTL). */
+let hourlyCache = {
+  /** @type {object[] | null} null when the fetch failed */
+  data: null,
+  /** @type {number} Date.now() when last fetched */
+  fetchedAt: 0,
+};
+
 /** Warn about a missing API key only once, not on every request. */
 let warnedMissingKey = false;
 
@@ -282,6 +310,14 @@ async function fetchCurrentObservation() {
     return null;
   }
 
+  if (detectFrozen(await getHourlyHistory(apiKey, stationId), obs)) {
+    console.warn(
+      `[wu] Station ${stationId}: outdoor readings unchanged for `
+      + `${FROZEN_HOURS}+ hours (sensor frozen) — treating as offline`,
+    );
+    return null;
+  }
+
   const imp = obs.imperial ?? {};
   const temp = imp.temp;
 
@@ -309,6 +345,71 @@ async function fetchCurrentObservation() {
     precipRate: imp.precipRate ?? null,
     precipTotal: imp.precipTotal ?? null,
   };
+}
+
+// ── Frozen-sensor detection ────────────────────────────────────────────────
+
+/** Outdoor readings of an hourly summary, as a comparable key. */
+function hourlySignature(rec) {
+  const imp = rec.imperial ?? {};
+  return JSON.stringify([
+    imp.tempAvg, rec.humidityAvg, imp.windspeedAvg, imp.windgustHigh,
+    rec.winddirAvg,
+  ]);
+}
+
+/** Outdoor readings of a current observation, keyed like hourlySignature. */
+function currentSignature(obs) {
+  const imp = obs.imperial ?? {};
+  return JSON.stringify([
+    imp.temp, obs.humidity, imp.windSpeed, imp.windGust, obs.winddir,
+  ]);
+}
+
+/**
+ * True when the outdoor sensor looks frozen: the last FROZEN_HOURS hourly
+ * summaries all carry identical outdoor readings and the current observation
+ * (raw WU shape) still matches them. Recovery is immediate: as soon as the
+ * current reading changes, it no longer matches and the station is trusted.
+ * Too little history (a new station, or a fetch failure) is never "frozen".
+ *
+ * @param {object[] | null} hourly  WU `observations/hourly/7day` records
+ * @param {object} current  WU `observations/current` record
+ * @returns {boolean}
+ */
+export function detectFrozen(hourly, current) {
+  if (!hourly || hourly.length < FROZEN_HOURS || !current) return false;
+  const sig = currentSignature(current);
+  return hourly.slice(-FROZEN_HOURS).every((rec) => hourlySignature(rec) === sig);
+}
+
+/**
+ * The station's hourly history, cached for FROZEN_CHECK_TTL_MS. Returns null
+ * on failure (negative-cached), so a WU hiccup never hides a good station.
+ */
+async function getHourlyHistory(apiKey, stationId) {
+  const now = Date.now();
+  if (hourlyCache.fetchedAt && (now - hourlyCache.fetchedAt) < FROZEN_CHECK_TTL_MS) {
+    return hourlyCache.data;
+  }
+  let data = null;
+  try {
+    const url = `${WU_HOURLY_BASE}?stationId=${encodeURIComponent(stationId)}`
+      + `&format=json&units=e&numericPrecision=decimal`
+      + `&apiKey=${encodeURIComponent(apiKey)}`;
+    const res = await fetch(url);
+    if (res.status === 204) {
+      data = [];
+    } else if (!res.ok) {
+      throw new Error(`WU hourly API ${res.status}: ${res.statusText}`);
+    } else {
+      data = (await res.json()).observations ?? [];
+    }
+  } catch (err) {
+    console.error('[wu] hourly history fetch failed:', err.message);
+  }
+  hourlyCache = { data, fetchedAt: now };
+  return data;
 }
 
 // ── Public API ─────────────────────────────────────────────────────────────
@@ -412,7 +513,9 @@ async function getWuRawWindRecords() {
   }
   let data = [];
   try {
-    data = await fetchWuRawWindRecords();
+    // No trail when the current observation is unusable (offline, stale or
+    // frozen sensor): a frozen sensor's history is the same repeated reading.
+    if (await getWuConditions()) data = await fetchWuRawWindRecords();
   } catch (err) {
     console.error('[wu] raw wind fetch failed:', err.message);
   }
@@ -505,7 +608,7 @@ export async function computeRecalibration(referenceObs, pwsRecords) {
     return {
       ok: false,
       reason: 'No PWS wind observations available — the station may be '
-        + 'offline or the API key missing.',
+        + 'offline, its outdoor sensor frozen, or the API key missing.',
       windowMinutes: WIND_WINDOW_MS / 60000,
       minSpeedKt: MIN_CALIB_SPEED_KT,
       minSamples: MIN_CALIB_SAMPLES,
