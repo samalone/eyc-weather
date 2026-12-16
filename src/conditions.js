@@ -22,7 +22,7 @@ import { getConditions as getNwsConditions } from './nws.js';
 import { getWuConditions } from './wunderground.js';
 import { provVisCacher } from './stations.js';
 import { STATION_PROVIDENCE_VIS } from './noaa.js';
-import { nowLocal } from './dates.js';
+import { easternToMs } from './dates.js';
 
 /** STB readings older than this are ignored (NOAA reports every 6 min). */
 const STB_MAX_AGE_MS = 30 * 60 * 1000;
@@ -82,15 +82,6 @@ export function dewPointF(tempF, humidity) {
 
 // ── NOAA Providence Visibility (STB) ───────────────────────────────────────
 
-/**
- * Milliseconds for an Eastern-naive NOAA time ("YYYY-MM-DDTHH:MM"). Parsed as
- * if UTC: wrong by the Eastern offset, but identically for every timestamp,
- * so differences between two of them are right.
- */
-function naiveMs(t) {
-  return Date.parse(`${String(t).replace(' ', 'T')}Z`);
-}
-
 /** Number(v), but missing or empty (NOAA sends "" for a gap) → NaN. */
 function num(v) {
   return v == null || v === '' ? NaN : Number(v);
@@ -101,52 +92,72 @@ function latest(obs, field, nowMs) {
   for (let i = (obs?.length ?? 0) - 1; i >= 0; i--) {
     const o = obs[i];
     if (!Number.isFinite(num(o[field]))) continue;
-    const age = nowMs - naiveMs(o.time);
+    const age = nowMs - easternToMs(o.time, nowMs);
     return age <= STB_MAX_AGE_MS && age >= -STB_CLOCK_SKEW_MS ? o : null;
   }
   return null;
 }
 
 /**
- * Normalize STB observations into the conditions shape, with only the
- * readings STB actually has (recent and non-empty), so a caller can spread it
- * over NWS. Wind in knots, pressure in inHg (matching WU). Feels-like and dew
- * point are derived from STB's own readings, never mixed with KPVD's.
+ * STB's recent readings, in the conditions shape, with only the readings STB
+ * actually has (recent and non-empty), so they can be spread over NWS. Wind
+ * in knots, pressure in inHg (matching WU). Derived readings (feels-like, dew
+ * point) are left to mergeFallback, which sees the merged wind and humidity.
  *
  * @param {{ air_temperature?: object[], humidity?: object[], wind?: object[],
  *   air_pressure?: object[] }} products  StationCache observations
- * @param {string} now  current Eastern-naive time (nowLocal())
+ * @param {number} nowMs  current time, epoch ms
  * @returns {object | null}  null when STB has no usable reading
  */
-export function summarizeStb(products, now) {
-  const nowMs = naiveMs(now);
+export function summarizeStb(products, nowMs) {
   const temp = latest(products.air_temperature, 'v', nowMs);
   const hum = latest(products.humidity, 'v', nowMs);
   const wind = latest(products.wind, 's', nowMs);
   const pres = latest(products.air_pressure, 'v', nowMs);
   if (!temp && !hum && !wind && !pres) return null;
 
-  const out = { stationId: STATION_PROVIDENCE_VIS };
-  const humidity = hum ? num(hum.v) : null;
-  const windKt = wind ? num(wind.s) : null;
-
-  if (hum) out.humidity = humidity;
+  const out = {};
+  if (temp) {
+    out.temperature = num(temp.v);
+    out.timestamp = new Date(easternToMs(temp.time, nowMs)).toISOString();
+  }
+  if (hum) out.humidity = num(hum.v);
   if (wind) {
-    out.windSpeed = windKt;
     const gust = num(wind.g);
     const dir = num(wind.d);
+    out.windSpeed = num(wind.s);
     out.windGust = Number.isFinite(gust) ? gust : null;
     out.windDirection = Number.isFinite(dir) ? dir : null;
   }
   if (pres) out.pressure = num(pres.v) * MB_TO_INHG;
-  if (temp) {
-    const t = num(temp.v);
-    out.timestamp = temp.time; // Eastern-naive, like the NOAA endpoints
-    out.temperature = t;
-    out.feelsLike = feelsLikeF(t, windKt == null ? null : windKt * KNOTS_TO_MPH, humidity);
-    if (humidity != null) out.dewPoint = dewPointF(t, humidity);
-  }
   return out;
+}
+
+/**
+ * The fallback when WU is unavailable: each reading STB has, over NWS for the
+ * rest. When STB supplies the temperature, the card is credited to STB and
+ * feels-like and dew point are recomputed from the merged temperature, wind
+ * and humidity, so they agree with the readings beside them. Otherwise the
+ * card is NWS's, with its own feels-like.
+ *
+ * @param {object | null} nws  NWS conditions (without the sky fields applied)
+ * @param {object | null} stb  summarizeStb() result
+ * @returns {object}
+ */
+export function mergeFallback(nws, stb) {
+  const merged = { ...nws, ...stb };
+  if (stb?.temperature == null) return { ...merged, source: nws ? 'nws' : 'noaa' };
+
+  const t = merged.temperature;
+  const windMph = merged.windSpeed == null ? null : merged.windSpeed * KNOTS_TO_MPH;
+  const humidity = merged.humidity ?? null;
+  return {
+    ...merged,
+    feelsLike: feelsLikeF(t, windMph, humidity),
+    dewPoint: humidity == null ? null : dewPointF(t, humidity),
+    stationId: STATION_PROVIDENCE_VIS,
+    source: 'noaa',
+  };
 }
 
 /** STB's current readings, or null. Product failures are tolerated singly. */
@@ -158,7 +169,7 @@ async function getStbConditions() {
     if (r.status === 'fulfilled') products[names[i]] = r.value;
     else console.error(`[conditions] STB ${names[i]} fetch failed:`, r.reason?.message);
   });
-  return summarizeStb(products, nowLocal());
+  return summarizeStb(products, Date.now());
 }
 
 // ── Orchestration ──────────────────────────────────────────────────────────
@@ -209,6 +220,5 @@ export async function getCurrentConditions() {
   if (wu) return { ...wu, ...sky };
 
   // WU unavailable → each reading STB has, over NWS for the rest.
-  if (stb) return { ...nws, ...stb, ...sky, source: 'noaa' };
-  return { ...nws, source: 'nws' };
+  return { ...mergeFallback(nws, stb), ...sky };
 }

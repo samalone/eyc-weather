@@ -49,3 +49,27 @@ export function toNoaaDate(date) {
 export function nowLocal() {
   return toLocalIso(new Date());
 }
+
+/**
+ * Convert an Eastern wall-clock time ("YYYY-MM-DDTHH:MM", as NOAA's lst_ldt
+ * gives it; a space separator or seconds are tolerated) to the instant it
+ * names, in epoch milliseconds, correctly on either side of a DST change.
+ *
+ * In the repeated hour when clocks fall back, the time names two instants;
+ * the one nearer `ref` wins, which for a fresh observation is the right one.
+ *
+ * @param {string} naive
+ * @param {number} [ref]  epoch ms to disambiguate against (default now)
+ * @returns {number} epoch ms, or NaN if unparseable
+ */
+export function easternToMs(naive, ref = Date.now()) {
+  const wall = String(naive).replace(' ', 'T').slice(0, 16);
+  const asUtc = Date.parse(`${wall}Z`);
+  if (Number.isNaN(asUtc)) return NaN;
+  // Eastern is UTC−5 (EST) or UTC−4 (EDT): keep the offsets that round-trip.
+  const hits = [4, 5]
+    .map((h) => asUtc + h * 3600e3)
+    .filter((ms) => toLocalIso(new Date(ms)) === wall);
+  if (!hits.length) return asUtc + 5 * 3600e3; // in the spring-forward gap
+  return hits.reduce((a, b) => (Math.abs(b - ref) < Math.abs(a - ref) ? b : a));
+}
