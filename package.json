@@ -1,6 +1,6 @@
 {
   "name": "eyc-weather",
-  "version": "1.4.1",
+  "version": "1.5.0",
   "type": "module",
   "description": "Weather dashboard for Edgewood Yacht Club",
   "main": "server.js",
