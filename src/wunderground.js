@@ -47,6 +47,13 @@ const FROZEN_HOURS = 6;
 /** How often to re-check the hourly history for a frozen sensor. */
 const FROZEN_CHECK_TTL_MS = 30 * 60 * 1000;
 
+/**
+ * Give up on a WU request after this long. Without it a hung weather.com
+ * endpoint would hold /api/conditions for undici's ~5 min default before the
+ * NWS fallback; a timeout rejects like any other fetch error (negative-cached).
+ */
+const FETCH_TIMEOUT_MS = 10 * 1000;
+
 /** Tolerance for a PWS clock running ahead; beyond this, reject as bogus. */
 const CLOCK_SKEW_MS = 5 * 60 * 1000;
 
@@ -278,7 +285,7 @@ async function fetchCurrentObservation() {
     + `&format=json&units=e&numericPrecision=decimal`
     + `&apiKey=${encodeURIComponent(apiKey)}`;
 
-  const res = await fetch(url);
+  const res = await fetch(url, { signal: AbortSignal.timeout(FETCH_TIMEOUT_MS) });
 
   // 204 = no current observation (station offline)
   if (res.status === 204) {
@@ -397,7 +404,7 @@ async function getHourlyHistory(apiKey, stationId) {
     const url = `${WU_HOURLY_BASE}?stationId=${encodeURIComponent(stationId)}`
       + `&format=json&units=e&numericPrecision=decimal`
       + `&apiKey=${encodeURIComponent(apiKey)}`;
-    const res = await fetch(url);
+    const res = await fetch(url, { signal: AbortSignal.timeout(FETCH_TIMEOUT_MS) });
     if (res.status === 204) {
       data = [];
     } else if (!res.ok) {
@@ -487,7 +494,7 @@ async function fetchWuRawWindRecords() {
     + `&format=json&units=e&numericPrecision=decimal`
     + `&apiKey=${encodeURIComponent(apiKey)}`;
 
-  const res = await fetch(url);
+  const res = await fetch(url, { signal: AbortSignal.timeout(FETCH_TIMEOUT_MS) });
   if (res.status === 204) return [];
   if (!res.ok) {
     throw new Error(`WU history API ${res.status}: ${res.statusText}`);
