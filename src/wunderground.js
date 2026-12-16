@@ -403,7 +403,13 @@ async function getHourlyHistory(apiKey, stationId) {
     } else if (!res.ok) {
       throw new Error(`WU hourly API ${res.status}: ${res.statusText}`);
     } else {
-      data = (await res.json()).observations ?? [];
+      // slice(-FROZEN_HOURS) in detectFrozen needs oldest-first order; don't
+      // rely on the API's ordering.
+      data = ((await res.json()).observations ?? [])
+        .map((rec) => ({ rec, ms: Date.parse(rec.obsTimeUtc) }))
+        .filter(({ ms }) => !Number.isNaN(ms))
+        .sort((a, b) => a.ms - b.ms)
+        .map(({ rec }) => rec);
     }
   } catch (err) {
     console.error('[wu] hourly history fetch failed:', err.message);
@@ -428,7 +434,18 @@ export async function getWuConditions() {
   if (cache.fetchedAt && (now - cache.fetchedAt) < CACHE_TTL_MS) {
     return cache.data;
   }
+  // The conditions card and the wind trail (via getWuRawWindRecords) both
+  // call this on page load; share one in-flight refresh so an expired cache
+  // costs one current + one hourly WU call, not two of each.
+  conditionsInFlight ??= refreshWuConditions(now)
+    .finally(() => { conditionsInFlight = null; });
+  return conditionsInFlight;
+}
 
+/** In-flight refresh shared by concurrent getWuConditions() callers. */
+let conditionsInFlight = null;
+
+async function refreshWuConditions(now) {
   // Negative-cache errors too (not just offline): a hard failure — 401 bad
   // key, 429 rate-limit, 5xx, network reject — must not re-hit WU on every
   // request, or it would compound a rate-limit problem. Fall back to NWS.
