@@ -3,13 +3,8 @@ import { fileURLToPath } from 'node:url';
 import { dirname, join } from 'node:path';
 import { readFileSync } from 'node:fs';
 import { timingSafeEqual, createHash } from 'node:crypto';
-import {
-  getTidePredictions,
-  getTideCurve,
-  STATION_PROVIDENCE_VIS,
-  STATION_PROVIDENCE,
-} from './src/noaa.js';
-import { StationCache } from './src/cache.js';
+import { getTidePredictions, getTideCurve } from './src/noaa.js';
+import { provVisCacher, provCacher, stationCaches } from './src/stations.js';
 import { getForecast } from './src/nws.js';
 import { getCurrentConditions } from './src/conditions.js';
 import {
@@ -30,28 +25,6 @@ const BASE_PATH = '/eyc-weather';
 
 const pkg = JSON.parse(readFileSync(join(__dirname, 'package.json'), 'utf8'));
 const VERSION = pkg.version;
-
-// ── Observation caches (lazy — fetch on first request, not on startup) ──────
-
-const stationCaches = new Map();
-
-/** Providence Visibility — meteorological observations */
-const provVisCacher = new StationCache(STATION_PROVIDENCE_VIS, [
-  'wind',
-  'visibility',
-  'air_temperature',
-  'air_pressure',
-  'humidity',
-]);
-
-/** Providence — water level observations (25h window for tide graph) */
-const provCacher = new StationCache(STATION_PROVIDENCE, ['water_level'], {
-  productParams: { water_level: { datum: 'MLLW' } },
-  windowHours: '25',
-});
-
-stationCaches.set(STATION_PROVIDENCE_VIS, provVisCacher);
-stationCaches.set(STATION_PROVIDENCE, provCacher);
 
 // ── Express app ─────────────────────────────────────────────────────────────
 
