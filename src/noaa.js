@@ -22,6 +22,9 @@ const STATION_PAWTUXET = '8453767';
 
 const NOAA_BASE = 'https://api.tidesandcurrents.noaa.gov/api/prod/datagetter';
 
+/** Abort a NOAA request after this long, so a hung API can't stall a route. */
+const FETCH_TIMEOUT_MS = 10 * 1000;
+
 // ── Generic fetch helper ────────────────────────────────────────────────────
 
 /**
@@ -41,7 +44,7 @@ export async function fetchNoaa(params) {
   };
 
   const url = `${NOAA_BASE}?${new URLSearchParams(merged)}`;
-  const res = await fetch(url);
+  const res = await fetch(url, { signal: AbortSignal.timeout(FETCH_TIMEOUT_MS) });
 
   if (!res.ok) {
     throw new Error(`NOAA API ${res.status}: ${res.statusText} — ${url}`);

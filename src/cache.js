@@ -50,6 +50,9 @@ export class StationCache {
   /** @type {Map<string, number>} product → Date.now() when last fetched */
   #fetchedAt = new Map();
 
+  /** @type {Map<string, Promise<void>>} product → in-flight fetch, shared */
+  #inFlight = new Map();
+
   /** @type {number} cache TTL in ms */
   #ttlMs;
 
@@ -99,7 +102,14 @@ export class StationCache {
     const lastFetch = this.#fetchedAt.get(product);
 
     if (!lastFetch || (now - lastFetch) >= this.#ttlMs) {
-      await this.#fetchProduct(product);
+      // Share one NOAA request among concurrent callers (the wind compass,
+      // recalibration and the conditions fallback all read this cache).
+      let pending = this.#inFlight.get(product);
+      if (!pending) {
+        pending = this.#fetchProduct(product).finally(() => this.#inFlight.delete(product));
+        this.#inFlight.set(product, pending);
+      }
+      await pending;
     }
 
     return [...this.#data.get(product)];

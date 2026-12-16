@@ -192,7 +192,7 @@ app.get(bp('/api/daylight'), (_req, res) => {
   }
 });
 
-/** Current weather conditions — WU (KRICRANS68) preferred, NWS (KPVD) fallback. */
+/** Current weather conditions — WU (KRICRANS68) preferred, else NOAA STB over NWS (KPVD). */
 app.get(bp('/api/conditions'), async (_req, res) => {
   try {
     const conditions = await getCurrentConditions();
